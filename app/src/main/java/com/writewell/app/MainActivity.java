@@ -94,6 +94,13 @@ public class MainActivity extends Activity {
 
     private boolean processText = false;
 
+    // AI mode
+    private TextView engineTag;
+    private EditText keyField;
+    private LinearLayout toneRow;
+    static final String GEMINI_MODEL = "gemini-flash-latest";
+    static final String CLAUDE_MODEL = "claude-sonnet-5-5";
+
     // ------------------------------------------------------------------ setup
 
     @Override
@@ -167,6 +174,9 @@ public class MainActivity extends Activity {
         autoBox.setChecked(true);
         col.addView(autoBox, matchWrap());
 
+        engineTag = text("", 13, MUTE, true);
+        col.addView(engineTag, matchWrap());
+
         status = text("", 14, MUTE, false);
         col.addView(status, matchWrap());
 
@@ -214,6 +224,74 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams ap = matchWrap();
         ap.topMargin = dp(10);
         col.addView(allBtn, ap);
+
+        // ---- AI mode section ----
+        LinearLayout ai = new LinearLayout(this);
+        ai.setOrientation(LinearLayout.VERTICAL);
+        ai.setPadding(dp(14), dp(14), dp(14), dp(14));
+        ai.setBackground(box(CARD, LINE, 14));
+        ai.addView(text("AI mode — Grammarly-level accuracy", 17, INK, true));
+        TextView aiHelp = text("Paste a free Google Gemini API key (or a Claude API key) to check with AI. "
+                + "It understands whole sentences, so it catches far more than the standard checker. "
+                + "Get a free Gemini key at https://aistudio.google.com/apikey", 14, MUTE, false);
+        aiHelp.setAutoLinkMask(android.text.util.Linkify.WEB_URLS);
+        aiHelp.setText(aiHelp.getText());
+        aiHelp.setPadding(0, dp(4), 0, dp(8));
+        ai.addView(aiHelp);
+        keyField = new EditText(this);
+        keyField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyField.setHint("Paste API key here");
+        keyField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        keyField.setSingleLine(true);
+        keyField.setPadding(dp(12), dp(10), dp(12), dp(10));
+        keyField.setBackground(box(Color.WHITE, LINE, 10));
+        keyField.setText(prefs().getString("key", ""));
+        ai.addView(keyField, matchWrap());
+        LinearLayout keyRow = new LinearLayout(this);
+        keyRow.setPadding(0, dp(8), 0, 0);
+        Button saveKey = button("Save key", INK, YELLOW, INK);
+        Button removeKey = button("Remove", Color.WHITE, INK, LINE);
+        keyRow.addView(saveKey, weighted(1));
+        keyRow.addView(removeKey, weighted(1));
+        ai.addView(keyRow, matchWrap());
+
+        toneRow = new LinearLayout(this);
+        toneRow.setOrientation(LinearLayout.VERTICAL);
+        toneRow.setPadding(0, dp(12), 0, 0);
+        toneRow.addView(text("Rewrite the whole text", 15, INK, true));
+        String[][] tones = {{"More formal", "more formal and professional"},
+                {"Friendlier", "warmer and friendlier"},
+                {"Shorter", "about 40% shorter while keeping every key point"},
+                {"Clearer", "clearer and easier to read, with simpler sentences"}};
+        LinearLayout tr1 = new LinearLayout(this), tr2 = new LinearLayout(this);
+        tr1.setPadding(0, dp(6), 0, 0);
+        tr2.setPadding(0, dp(6), 0, 0);
+        for (int i = 0; i < tones.length; i++) {
+            final String how = tones[i][1];
+            Button tb = button(tones[i][0], Color.WHITE, INK, LINE);
+            tb.setOnClickListener(v -> rewrite(how));
+            (i < 2 ? tr1 : tr2).addView(tb, weighted(1));
+        }
+        toneRow.addView(tr1, matchWrap());
+        toneRow.addView(tr2, matchWrap());
+        ai.addView(toneRow, matchWrap());
+
+        LinearLayout.LayoutParams aip = matchWrap();
+        aip.topMargin = dp(22);
+        col.addView(ai, aip);
+
+        saveKey.setOnClickListener(v -> {
+            prefs().edit().putString("key", keyField.getText().toString().trim()).apply();
+            updateEngine();
+            Toast.makeText(this, apiKey().isEmpty() ? "No key entered" : "Saved. AI mode is on.", Toast.LENGTH_SHORT).show();
+            if (!apiKey().isEmpty()) check();
+        });
+        removeKey.setOnClickListener(v -> {
+            keyField.setText("");
+            prefs().edit().remove("key").apply();
+            updateEngine();
+            check();
+        });
 
         setContentView(outer);
 
@@ -272,10 +350,11 @@ public class MainActivity extends Activity {
                 if (!applying) revalidate();
                 render();
                 handler.removeCallbacks(autoRun);
-                if (autoBox.isChecked()) handler.postDelayed(autoRun, 1500);
+                if (autoBox.isChecked()) handler.postDelayed(autoRun, apiKey().isEmpty() ? 1500 : 3000);
             }
         });
 
+        updateEngine();
         render();
         check();
     }
@@ -303,7 +382,8 @@ public class MainActivity extends Activity {
             render();
             return;
         }
-        if (txt.length() > 19000) {
+        final String key = apiKey();
+        if (key.isEmpty() && txt.length() > 19000) {
             setStatus("The free checker handles up to about 3,000 words at a time.");
             return;
         }
@@ -313,7 +393,20 @@ public class MainActivity extends Activity {
         checkBtn.setText("Checking…");
         new Thread(() -> {
             try {
-                final List<Issue> res = callLanguageTool(txt, code);
+                List<Issue> got;
+                String note = "";
+                if (!key.isEmpty()) {
+                    try {
+                        got = callAI(txt, code, key);
+                    } catch (Exception ae) {
+                        got = callLanguageTool(txt, code);
+                        note = "AI check failed: " + errorMessage(ae) + " Showing standard results instead.";
+                    }
+                } else {
+                    got = callLanguageTool(txt, code);
+                }
+                final List<Issue> res = got;
+                final String fnote = note;
                 runOnUiThread(() -> {
                     if (id != reqId) return;
                     resetCheckButton();
@@ -323,7 +416,7 @@ public class MainActivity extends Activity {
                     }
                     issues = res;
                     checked = true;
-                    setStatus(res.isEmpty() ? "No issues found. Nice work!" : "");
+                    setStatus(!fnote.isEmpty() ? fnote : res.isEmpty() ? "No issues found. Nice work!" : "");
                     render();
                 });
             } catch (Exception e) {
@@ -359,7 +452,8 @@ public class MainActivity extends Activity {
         c.setReadTimeout(25000);
         c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
         c.setRequestProperty("Accept", "application/json");
-        String body = "text=" + URLEncoder.encode(txt, "UTF-8") + "&language=" + URLEncoder.encode(code, "UTF-8");
+        String body = "text=" + URLEncoder.encode(txt, "UTF-8") + "&language=" + URLEncoder.encode(code, "UTF-8")
+                + "&level=picky";
         try (OutputStream os = c.getOutputStream()) {
             os.write(body.getBytes(StandardCharsets.UTF_8));
         }
@@ -414,6 +508,200 @@ public class MainActivity extends Activity {
                 || cat.contains("COLLOQUIALISMS")) return "style";
         if (type.equals("grammar") || cat.equals("GRAMMAR") || cat.equals("CONFUSED_WORDS")) return "grammar";
         return "style";
+    }
+
+    // ------------------------------------------------------------------ AI mode
+
+    private String apiKey() {
+        return prefs().getString("key", "").trim();
+    }
+
+    private void updateEngine() {
+        String k = apiKey();
+        if (k.isEmpty()) {
+            engineTag.setText("Checker: Standard (free). Add an AI key below for better accuracy.");
+            toneRow.setVisibility(View.GONE);
+        } else {
+            engineTag.setText(k.startsWith("sk-ant-") ? "Checker: AI (Claude)" : "Checker: AI (Gemini)");
+            toneRow.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /** Sends a prompt to Gemini or Claude, depending on the key, and returns the text answer. */
+    private static String askAI(String prompt, String key, boolean json) throws Exception {
+        if (key.startsWith("sk-ant-")) {
+            JSONObject msg = new JSONObject().put("role", "user").put("content", prompt);
+            JSONObject body = new JSONObject()
+                    .put("model", CLAUDE_MODEL)
+                    .put("max_tokens", 4096)
+                    .put("messages", new JSONArray().put(msg));
+            String res = postJson("https://api.anthropic.com/v1/messages", body.toString(),
+                    new String[][]{{"x-api-key", key}, {"anthropic-version", "2023-06-01"}});
+            JSONArray content = new JSONObject(res).getJSONArray("content");
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < content.length(); i++) {
+                JSONObject part = content.getJSONObject(i);
+                if ("text".equals(part.optString("type"))) sb.append(part.optString("text"));
+            }
+            return sb.toString();
+        } else {
+            JSONObject gen = new JSONObject().put("temperature", 0);
+            if (json) gen.put("responseMimeType", "application/json");
+            JSONObject body = new JSONObject()
+                    .put("contents", new JSONArray().put(new JSONObject()
+                            .put("role", "user")
+                            .put("parts", new JSONArray().put(new JSONObject().put("text", prompt)))))
+                    .put("generationConfig", gen);
+            String res = postJson("https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent",
+                    body.toString(), new String[][]{{"x-goog-api-key", key}});
+            JSONArray cands = new JSONObject(res).optJSONArray("candidates");
+            if (cands == null || cands.length() == 0) throw new IOException("The AI gave no answer. Try again.");
+            JSONObject content = cands.getJSONObject(0).optJSONObject("content");
+            JSONArray parts = content == null ? null : content.optJSONArray("parts");
+            if (parts == null) throw new IOException("The AI gave no answer. Try again.");
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < parts.length(); i++) {
+                JSONObject p = parts.getJSONObject(i);
+                if (!p.optBoolean("thought", false)) sb.append(p.optString("text"));
+            }
+            return sb.toString();
+        }
+    }
+
+    private static String postJson(String url, String json, String[][] headers) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(90000);
+        c.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+        for (String[] h : headers) c.setRequestProperty(h[0], h[1]);
+        try (OutputStream os = c.getOutputStream()) {
+            os.write(json.getBytes(StandardCharsets.UTF_8));
+        }
+        int code = c.getResponseCode();
+        java.io.InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+        StringBuilder sb = new StringBuilder();
+        if (in != null) {
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            }
+        }
+        c.disconnect();
+        if (code == 200) return sb.toString();
+        String body = sb.toString();
+        if (code == 429) throw new IOException("AI usage limit reached for now. Wait a minute and try again.");
+        if (code == 401 || code == 403 || body.contains("API_KEY_INVALID") || body.contains("authentication_error"))
+            throw new IOException("Your API key isn't valid. Check it and save it again.");
+        String detail = "";
+        try {
+            JSONObject err = new JSONObject(body).optJSONObject("error");
+            if (err != null) detail = " " + err.optString("message", "");
+        } catch (Exception ignored) { }
+        throw new IOException("AI error (" + code + ")." + (detail.length() > 160 ? detail.substring(0, 160) : detail));
+    }
+
+    private static List<Issue> callAI(String txt, String code, String key) throws Exception {
+        String variety = code.equals("en-GB") ? "British" : "American";
+        String prompt = "You are a meticulous " + variety + " English proofreader, as accurate as Grammarly Premium. "
+                + "Find every spelling, grammar, punctuation, word-choice, style and clarity problem in the TEXT below. "
+                + "Use " + variety + " spelling.\n"
+                + "Return ONLY JSON, no markdown: {\"issues\":[{\"original\":\"exact substring copied character-for-character from TEXT, "
+                + "as short as possible but including a neighbouring word if it would otherwise appear more than once\","
+                + "\"replacements\":[\"best corrected version of that substring\",\"optional second option\"],"
+                + "\"category\":\"spelling|grammar|punctuation|style|clarity\","
+                + "\"message\":\"plain explanation, at most 14 words\"}]}\n"
+                + "Rules: list issues in the order they appear; never flag text that is already correct; issues must not overlap; "
+                + "keep each original short (a word or a short phrase, not a whole sentence, unless the sentence must be restructured); "
+                + "at most 60 issues.\n\nTEXT:\n<<<\n" + txt + "\n>>>";
+        String ans = askAI(prompt, key, true);
+        int a = ans.indexOf('{'), b = ans.lastIndexOf('}');
+        if (a < 0 || b <= a) throw new IOException("The AI answer could not be read. Try again.");
+        JSONArray arr = new JSONObject(ans.substring(a, b + 1)).optJSONArray("issues");
+        List<Issue> out = new ArrayList<>();
+        if (arr == null) return out;
+        int cur = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject it = arr.optJSONObject(i);
+            if (it == null) continue;
+            String o = it.optString("original", "");
+            if (o.isEmpty()) continue;
+            int at = txt.indexOf(o, cur);
+            if (at < 0) at = txt.indexOf(o);
+            if (at < 0) continue;
+            boolean overlap = false;
+            for (Issue y : out) if (at < y.off + y.len && y.off < at + o.length()) { overlap = true; break; }
+            if (overlap) continue;
+            Issue x = new Issue();
+            x.off = at;
+            x.len = o.length();
+            x.orig = o;
+            String c = it.optString("category", "style");
+            x.cat = c.equals("spelling") || c.equals("grammar") || c.equals("punctuation") ? c : "style";
+            x.msg = it.optString("message", "Suggested change");
+            JSONArray reps = it.optJSONArray("replacements");
+            if (reps != null) {
+                for (int k = 0; k < reps.length() && x.reps.size() < 3; k++) {
+                    String r = reps.optString(k, null);
+                    if (r != null && !r.equals(o)) x.reps.add(r);
+                }
+            }
+            out.add(x);
+            cur = at + o.length();
+        }
+        Collections.sort(out, (p, q) -> Integer.compare(p.off, q.off));
+        return out;
+    }
+
+    private void rewrite(String how) {
+        final String txt = editor.getText().toString().trim();
+        final String key = apiKey();
+        if (txt.isEmpty() || key.isEmpty()) return;
+        setStatus("Rewriting…");
+        new Thread(() -> {
+            String result, err = null;
+            try {
+                result = askAI("Rewrite the TEXT below to be " + how + ". Fix all spelling and grammar. "
+                        + "Keep the same meaning, language and point of view. Reply with only the rewritten text, "
+                        + "no preface, no quotes, no markdown.\n\nTEXT:\n" + txt, key, false).trim();
+            } catch (Exception e) {
+                result = null;
+                err = errorMessage(e);
+            }
+            final String fr = result, fe = err;
+            runOnUiThread(() -> {
+                if (fe != null || fr == null || fr.isEmpty()) {
+                    setStatus(fe != null ? fe : "The AI gave no answer. Try again.");
+                    return;
+                }
+                setStatus("");
+                showRewrite(fr);
+            });
+        }).start();
+    }
+
+    private void showRewrite(final String result) {
+        ScrollView sv = new ScrollView(this);
+        TextView tv = text(result, 16, INK, false);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(20), dp(12), dp(20), dp(12));
+        sv.addView(tv);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Rewritten text")
+                .setView(sv)
+                .setPositiveButton("Use this", (d, w) -> {
+                    issues.clear();
+                    editor.setText(result);
+                    check();
+                })
+                .setNeutralButton("Copy", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(ClipData.newPlainText("Writewell", result));
+                    Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Close", null)
+                .show();
     }
 
     // ------------------------------------------------------------------ editing

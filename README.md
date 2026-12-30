@@ -8,6 +8,8 @@ Features:
 - Suggestion cards with one-tap fixes, a Dismiss button and "Accept all"
 - Writing score out of 100, plus word count, sentence count, reading time and readability
 - US or UK English
+- **AI mode:** paste a free Google Gemini key (aistudio.google.com/apikey) or a Claude key for Grammarly-level checking,
+  plus one-tap rewrites (more formal, friendlier, shorter, clearer)
 - Works with **any app**: select text in WhatsApp, Gmail, Docs and others, tap **⋮ → Check with Writewell**,
   fix it, then tap **Done — put text back**. You can also share text to Writewell.
 
